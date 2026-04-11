@@ -73,9 +73,9 @@ int mm_init(void)
     if ((heap_listp = mem_sbrk(4*WSIZE)) == (void *)-1)
         return -1;
     PUT(heap_listp, 0); // 첫 4byte에 0을 넣음, 정렬을 맞추는 용도, alignment padding
-    PUT(heap_listp + (1+WSIZE), PACK(DSIZE, 1));    // heap_listp + 4 위치에 크기8 | 할당1을 넣음 -> 헤더값은 9, prologue header
-    PUT(heap_listp + (2 + WSIZE), PACK(DSIZE, 1));  // heap_listp + 8 위치에 크기8 | 할당1을 넣음 -> 푸터값은 9, prologue footer
-    PUT(heap_listp + (3 + WSIZE), PACK(0, 1));  // 힙의 끝을 나타냄, epilogue header
+    PUT(heap_listp + (1 * WSIZE), PACK(DSIZE, 1));    // heap_listp + 4 위치에 크기8 | 할당1을 넣음 -> 헤더값은 9, prologue header
+    PUT(heap_listp + (2 * WSIZE), PACK(DSIZE, 1));  // heap_listp + 8 위치에 크기8 | 할당1을 넣음 -> 푸터값은 9, prologue footer
+    PUT(heap_listp + (3 * WSIZE), PACK(0, 1));  // 힙의 끝을 나타냄, epilogue header
     heap_listp += (2 * WSIZE);  // 8byte를 옮겨서 payload의 시작주소로 옮김 -> 다른 블록을 찾기 쉬워지기 때문
 
     if (extend_heap(CHUNKSIZE/WSIZE) == NULL)   // 실제로 쓸 수 있는 큰 free block 붙이기
@@ -97,7 +97,17 @@ static void *extend_heap(size_t words) {
 
     // 정렬 맞추기. 홀수면 1 더해서 짝수로 맞춤, 짝수라면 그대로 씀
     size = (words % 2) ? (words+1) * WSIZE : words * WSIZE;
-    
+
+    // 힙을 size만큼 늘리고, 새로 확보한 영영의 시작 주소를 bp에 저장, 실패하면 NULL 반환
+
+    if ((long)(bp = mem_sbrk(size)) == -1)
+        return NULL;
+    PUT(HDRP(bp), PACK(size, 0)); // 예전 epilogue 자리에 새 free block header 기록
+    PUT(FTRP(bp), PACK(size, 0)); // 새 free block의 맨 끝에 footer 기록
+    PUT(HDRP(NEXT_BLKP(bp)), PACK(0, 1)); // 다음 블록의 header 위치에 새 epilogue를 기록
+
+    // 앞 블록이 free면 방금 만든 free block과 바로 합친 뒤 그 주소를 반환
+    return coalesce(bp);
 }
 
 /*
@@ -124,6 +134,10 @@ void *mm_malloc(size_t size)
  */
 void mm_free(void *ptr)
 {
+}
+
+static void *coalesce(void *bp) {
+
 }
 
 /*
