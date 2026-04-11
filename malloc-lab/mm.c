@@ -1,13 +1,16 @@
 /*
- * mm-naive.c - The fastest, least memory-efficient malloc package.
+ * mm-naive.c
+ * - 가장 빠르지만, 메모리 효율은 가장 떨어지는 malloc 패키지
  *
- * In this naive approach, a block is allocated by simply incrementing
- * the brk pointer.  A block is pure payload. There are no headers or
- * footers.  Blocks are never coalesced or reused. Realloc is
- * implemented directly using mm_malloc and mm_free.
+ * 이 단순한 방식에서는 블록을 할당할 때 brk 포인터를 그냥 증가시키기만 한다.
+ * 각 블록은 순수 payload(사용자가 실제로 쓰는 데이터 공간)만 가진다.
+ * header나 footer는 따로 두지 않는다.
+ * 블록들은 절대 coalescing(인접한 빈 블록 병합)되지 않고, 재사용도 되지 않는다.
+ * realloc은 mm_malloc과 mm_free를 직접 호출하는 방식으로 구현되어 있다.
  *
- * NOTE TO STUDENTS: Replace this header comment with your own header
- * comment that gives a high level description of your solution.
+ * 학생들에게:
+ * 이 헤더 주석은 지우고,
+ * 자신이 구현한 방식의 전체적인 아이디어를 설명하는 주석으로 바꾸시오.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,40 +22,88 @@
 #include "memlib.h"
 
 /*********************************************************
- * NOTE TO STUDENTS: Before you do anything else, please
- * provide your team information in the following struct.
+ * 학생들에게:
+ * 다른 작업을 하기 전에,
+ * 아래 struct에 팀 정보를 먼저 작성하시오.
  ********************************************************/
 team_t team = {
-    /* Team name */
+    /* 팀 이름 */
     "ateam",
-    /* First member's full name */
-    "Harry Bovik",
-    /* First member's email address */
-    "bovik@cs.cmu.edu",
-    /* Second member's full name (leave blank if none) */
+    /* 첫 번째 팀원의 이름 전체 */
+    "YeoSeoJin",
+    /* 첫 번째 팀원의 이메일 주소 */
+    "du822623@gmail.com",
+    /* 두 번째 팀원의 이름 전체 (없으면 빈 문자열) */
     "",
-    /* Second member's email address (leave blank if none) */
+    /* 두 번째 팀원의 이메일 주소 (없으면 빈 문자열) */
     ""};
 
-/* single word (4) or double word (8) alignment */
+/* word(4바이트) 또는 double word(8바이트) 정렬 */
 #define ALIGNMENT 8
 
-/* rounds up to the nearest multiple of ALIGNMENT */
+/* size를 ALIGNMENT의 배수 중 가장 가까운 값으로 올림 */
 #define ALIGN(size) (((size) + (ALIGNMENT - 1)) & ~0x7)
 
 #define SIZE_T_SIZE (ALIGN(sizeof(size_t)))
 
+#define WSIZE 4 // 워드
+#define DSIZE 8 // 더블워드
+#define CHUNKSIZE (1<<12)   // 4096byte
+
+#define MAX(x,y) ((x)>(y) ? (x) : (y))  // MAX 값 반환
+#define PACK(size, alloc) ((size) | (alloc))    // 헤더/푸터 안에 (블록크기 | 할당 여부)
+#define GET(p) (*(unsigned int *)(p))   // 주소 p에 들어있는 헤더/푸터 값을 읽기
+#define PUT(p, val) (*(unsigned int *)(p) = (val))  // 주소 p에 val을 써라
+#define GET_SIZE(p) (GET(p) & ~0x7) // 헤더/푸터 값에서 크기 부분만 꺼내라
+#define GET_ALLOC(p) (GET(p) & 0x1) // 헤터/푸터 값에서 할당 여부만 꺼내라
+#define HDRP(bp) ((char *)(bp) - WSIZE) // 헤더 주소 구하기
+#define FTRP(bp) ((char *)(bp) + GET_SIZE(HDRP(bp)) - DSIZE)    // 푸터 주소 구하기
+#define NEXT_BLKP(bp) ((char *)(bp) + GET_SIZE(((char *)(bp) - WSIZE))) // 다음 블록의 시작 페이로드 찾기
+#define PREV_BLKP(bp) ((char *)(bp) - GET_SIZE(((char *)(bp) - DSIZE))) // 이전 블록의 시작 페이로드 찾기
+
+static char *heap_listp;
+
 /*
- * mm_init - initialize the malloc package.
+ * mm_init
+ * - malloc 패키지를 초기화하는 함수
  */
 int mm_init(void)
 {
+    // 4*4 사이즈 공간
+    if ((heap_listp = mem_sbrk(4*WSIZE)) == (void *)-1)
+        return -1;
+    PUT(heap_listp, 0); // 첫 4byte에 0을 넣음, 정렬을 맞추는 용도, alignment padding
+    PUT(heap_listp + (1+WSIZE), PACK(DSIZE, 1));    // heap_listp + 4 위치에 크기8 | 할당1을 넣음 -> 헤더값은 9, prologue header
+    PUT(heap_listp + (2 + WSIZE), PACK(DSIZE, 1));  // heap_listp + 8 위치에 크기8 | 할당1을 넣음 -> 푸터값은 9, prologue footer
+    PUT(heap_listp + (3 + WSIZE), PACK(0, 1));  // 힙의 끝을 나타냄, epilogue header
+    heap_listp += (2 * WSIZE);  // 8byte를 옮겨서 payload의 시작주소로 옮김 -> 다른 블록을 찾기 쉬워지기 때문
+
+    if (extend_heap(CHUNKSIZE/WSIZE) == NULL)   // 실제로 쓸 수 있는 큰 free block 붙이기
+        return -1;
     return 0;
 }
 
 /*
- * mm_malloc - Allocate a block by incrementing the brk pointer.
- *     Always allocate a block whose size is a multiple of the alignment.
+ * extend_heap
+ * - 힙 확장 + 새 빈 블록 생성 + epilogue 갱신 + coalesce
+ */
+// static : 이 함수 안에서만 사용하겠다
+// void * : 새로 만든 가용 블록의 payload 시작주소(bp)를 반환
+static void *extend_heap(size_t words) {
+    // 새로 만든 블록의 payload 시작 주소
+    char *bp;
+    // 실제로 힙을 얼마나 늘릴지, byte 단위
+    size_t size;
+
+    // 정렬 맞추기. 홀수면 1 더해서 짝수로 맞춤, 짝수라면 그대로 씀
+    size = (words % 2) ? (words+1) * WSIZE : words * WSIZE;
+    
+}
+
+/*
+ * mm_malloc
+ * - brk 포인터를 증가시키는 방식으로 블록을 할당한다.
+ *   항상 alignment 배수 크기의 블록을 할당해야 한다.
  */
 void *mm_malloc(size_t size)
 {
@@ -68,14 +119,16 @@ void *mm_malloc(size_t size)
 }
 
 /*
- * mm_free - Freeing a block does nothing.
+ * mm_free
+ * - 현재 블록은 free를 해도 아무 동작도 하지 않는다.
  */
 void mm_free(void *ptr)
 {
 }
 
 /*
- * mm_realloc - Implemented simply in terms of mm_malloc and mm_free
+ * mm_realloc
+ * - mm_malloc과 mm_free를 이용하는 단순한 방식으로 구현되어 있다.
  */
 void *mm_realloc(void *ptr, size_t size)
 {
