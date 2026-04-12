@@ -36,8 +36,7 @@ team_t team = {
     /* 두 번째 팀원의 이름 전체 (없으면 빈 문자열) */
     "",
     /* 두 번째 팀원의 이메일 주소 (없으면 빈 문자열) */
-    ""
-};
+    ""};
 
 /* word(4바이트) 또는 double word(8바이트) 정렬 */
 #define ALIGNMENT 8
@@ -47,18 +46,18 @@ team_t team = {
 
 #define SIZE_T_SIZE (ALIGN(sizeof(size_t)))
 
-#define WSIZE 4 // 워드
-#define DSIZE 8 // 더블워드
-#define CHUNKSIZE (1<<12)   // 4096byte
+#define WSIZE 4             // 워드
+#define DSIZE 8             // 더블워드
+#define CHUNKSIZE (1 << 12) // 4096byte
 
-#define MAX(x,y) ((x)>(y) ? (x) : (y))  // MAX 값 반환
-#define PACK(size, alloc) ((size) | (alloc))    // 헤더/푸터 안에 (블록크기 | 할당 여부)
-#define GET(p) (*(unsigned int *)(p))   // 주소 p에 들어있는 헤더/푸터 값을 읽기
-#define PUT(p, val) (*(unsigned int *)(p) = (val))  // 주소 p에 val을 써라
-#define GET_SIZE(p) (GET(p) & ~0x7) // 헤더/푸터 값에서 크기 부분만 꺼내라
-#define GET_ALLOC(p) (GET(p) & 0x1) // 헤터/푸터 값에서 할당 여부만 꺼내라
-#define HDRP(bp) ((char *)(bp) - WSIZE) // 헤더 주소 구하기
-#define FTRP(bp) ((char *)(bp) + GET_SIZE(HDRP(bp)) - DSIZE)    // 푸터 주소 구하기
+#define MAX(x, y) ((x) > (y) ? (x) : (y))                               // MAX 값 반환
+#define PACK(size, alloc) ((size) | (alloc))                            // 헤더/푸터 안에 (블록크기 | 할당 여부)
+#define GET(p) (*(unsigned int *)(p))                                   // 주소 p에 들어있는 헤더/푸터 값을 읽기
+#define PUT(p, val) (*(unsigned int *)(p) = (val))                      // 주소 p에 val을 써라
+#define GET_SIZE(p) (GET(p) & ~0x7)                                     // 헤더/푸터 값에서 크기 부분만 꺼내라
+#define GET_ALLOC(p) (GET(p) & 0x1)                                     // 헤터/푸터 값에서 할당 여부만 꺼내라
+#define HDRP(bp) ((char *)(bp) - WSIZE)                                 // 헤더 주소 구하기
+#define FTRP(bp) ((char *)(bp) + GET_SIZE(HDRP(bp)) - DSIZE)            // 푸터 주소 구하기
 #define NEXT_BLKP(bp) ((char *)(bp) + GET_SIZE(((char *)(bp) - WSIZE))) // 다음 블록의 시작 페이로드 찾기
 #define PREV_BLKP(bp) ((char *)(bp) - GET_SIZE(((char *)(bp) - DSIZE))) // 이전 블록의 시작 페이로드 찾기
 
@@ -71,15 +70,15 @@ static char *heap_listp;
 int mm_init(void)
 {
     // 4*4 사이즈 공간
-    if ((heap_listp = mem_sbrk(4*WSIZE)) == (void *)-1)
+    if ((heap_listp = mem_sbrk(4 * WSIZE)) == (void *)-1)
         return -1;
-    PUT(heap_listp, 0); // 첫 4byte에 0을 넣음, 정렬을 맞추는 용도, alignment padding
-    PUT(heap_listp + (1 * WSIZE), PACK(DSIZE, 1));    // heap_listp + 4 위치에 크기8 | 할당1을 넣음 -> 헤더값은 9, prologue header
-    PUT(heap_listp + (2 * WSIZE), PACK(DSIZE, 1));  // heap_listp + 8 위치에 크기8 | 할당1을 넣음 -> 푸터값은 9, prologue footer
-    PUT(heap_listp + (3 * WSIZE), PACK(0, 1));  // 힙의 끝을 나타냄, epilogue header
-    heap_listp += (2 * WSIZE);  // 8byte를 옮겨서 payload의 시작주소로 옮김 -> 다른 블록을 찾기 쉬워지기 때문
+    PUT(heap_listp, 0);                            // 첫 4byte에 0을 넣음, 정렬을 맞추는 용도, alignment padding
+    PUT(heap_listp + (1 * WSIZE), PACK(DSIZE, 1)); // heap_listp + 4 위치에 크기8 | 할당1을 넣음 -> 헤더값은 9, prologue header
+    PUT(heap_listp + (2 * WSIZE), PACK(DSIZE, 1)); // heap_listp + 8 위치에 크기8 | 할당1을 넣음 -> 푸터값은 9, prologue footer
+    PUT(heap_listp + (3 * WSIZE), PACK(0, 1));     // 힙의 끝을 나타냄, epilogue header
+    heap_listp += (2 * WSIZE);                     // 8byte를 옮겨서 payload의 시작주소로 옮김 -> 다른 블록을 찾기 쉬워지기 때문
 
-    if (extend_heap(CHUNKSIZE/WSIZE) == NULL)   // 실제로 쓸 수 있는 큰 free block 붙이기
+    if (extend_heap(CHUNKSIZE / WSIZE) == NULL) // 실제로 쓸 수 있는 큰 free block 붙이기
         return -1;
     return 0;
 }
@@ -90,21 +89,22 @@ int mm_init(void)
  */
 // static : 이 함수 안에서만 사용하겠다
 // void * : 새로 만든 가용 블록의 payload 시작주소(bp)를 반환
-static void *extend_heap(size_t words) {
+static void *extend_heap(size_t words)
+{
     // 새로 만든 블록의 payload 시작 주소
     char *bp;
     // 실제로 힙을 얼마나 늘릴지, byte 단위
     size_t size;
 
     // 정렬 맞추기. 홀수면 1 더해서 짝수로 맞춤, 짝수라면 그대로 씀
-    size = (words % 2) ? (words+1) * WSIZE : words * WSIZE;
+    size = (words % 2) ? (words + 1) * WSIZE : words * WSIZE;
 
     // 힙을 size만큼 늘리고, 새로 확보한 영영의 시작 주소를 bp에 저장, 실패하면 NULL 반환
 
     if ((long)(bp = mem_sbrk(size)) == -1)
         return NULL;
-    PUT(HDRP(bp), PACK(size, 0)); // 예전 epilogue 자리에 새 free block header 기록
-    PUT(FTRP(bp), PACK(size, 0)); // 새 free block의 맨 끝에 footer 기록
+    PUT(HDRP(bp), PACK(size, 0));         // 예전 epilogue 자리에 새 free block header 기록
+    PUT(FTRP(bp), PACK(size, 0));         // 새 free block의 맨 끝에 footer 기록
     PUT(HDRP(NEXT_BLKP(bp)), PACK(0, 1)); // 다음 블록의 header 위치에 새 epilogue를 기록
 
     // 앞 블록이 free면 방금 만든 free block과 바로 합친 뒤 그 주소를 반환
@@ -118,63 +118,83 @@ static void *extend_heap(size_t words) {
  */
 void *mm_malloc(size_t size)
 {
-    int newsize = ALIGN(size + SIZE_T_SIZE);
-    void *p = mem_sbrk(newsize);
-    if (p == (void *)-1)
+    size_t asize; // 정렬과 header/footer를 반영한 실제 할당 블록 크기
+    size_t extendsize;  // 맞는 fit이 없을 때 힙을 얼마나 늘릴지 저장
+    char *bp;   // 찾거나 새로 만든 블록의 payload 시작 주소
+
+    if (size == 0)  // 0바이트 요청이면 할당하지 않고 Null 반환
         return NULL;
-    else
-    {
-        *(size_t *)p = size;
-        return (void *)((char *)p + SIZE_T_SIZE);
-    }
+    
+    if (size <= DSIZE)  // 작은 요청은 최소블록크기(16byte)로 맞춤
+        asize = 2 * DSIZE;
+    else                // header/footer를 포함하고 8바이트 정렬에 맞게 블록 크기를 올림
+        asize = DSIZE * ((size + DSIZE + (DSIZE-1)) / DSIZE);
+    
+    if ((bp = first_fit(asize)) != NULL) {      // 앞에서부터 맞는 free block 탐색
+        place(bp, asize);   // 그 블록 안에 실제로 할당 배치
+        return bp;  // 할당된 블록의 페이로드 주소 반환
+    } 
+
+    // 맞는 블록이 없으면 힙을 확장하고 실패하면 null 반환
+    extendsize = MAX(asize, CHUNKSIZE); // 요청 크기와 기본 확장 크기 중 더 큰 값만큼 힙을 늘릴 준비
+    if ((bp = extend_heap(extendsize / WSIZE)) == NULL)
+        return NULL;
+
 }
 
 /*
  * mm_free
- * - 현재 블록은 free를 해도 아무 동작도 하지 않는다.
+ * - 현재 블록을 free로 표시하고, 바로 coalesce를 호출
  */
-void mm_free(void *ptr)
+void mm_free(void *bp)
 {
+    size_t size = GET_SIZE(HDRP(bp)); // 현재 블록의 전체 크기 확인
+    PUT(HDRP(bp), PACK(size, 0));     // 현재 블록 header를 free 상태로 변경
+    PUT(FTRP(bp), PACK(size, 0));     // 현재 블록 footer를 free 상태로 변경
+    coalesce(bp);                     // 인접한 free block이 있으면 바로 병합
 }
 
 /*
-* coalesce
-* 서로 붙어있는 free 블록 합치기
-* case 1: 양옆이 둘 다 사용 중이면 합칠 수 없음
-* case 2: 오른쪽 free면 현재+다음 합침
-* case 3: 왼쪽 free면 이전+현재 합침
-* case 4: 양쪽 다 free면 셋 다 합침
-*/
-static void *coalesce(void *bp) {
+ * coalesce
+ * 서로 붙어있는 free 블록 합치기
+ * case 1: 양옆이 둘 다 사용 중이면 합칠 수 없음
+ * case 2: 오른쪽 free면 현재+다음 합침
+ * case 3: 왼쪽 free면 이전+현재 합침
+ * case 4: 양쪽 다 free면 셋 다 합침
+ */
+static void *coalesce(void *bp)
+{
     size_t prev_alloc = GET_ALLOC(FTRP(PREV_BLKP(bp))); // 이전 블록을 찾아 그 블록의 footer에서 alloc bit 확인
     size_t next_alloc = GET_ALLOC(HDRP(NEXT_BLKP(bp))); // 다음 블록을 찾아 그 블록의 header에서 alloc bit 확인
     size_t size = GET_SIZE(HDRP(bp));                   // 현재 블록 header에서 블록 크기 확인
 
-    if (prev_alloc && next_alloc) { // case 1: 양쪽 다 할당됨
+    if (prev_alloc && next_alloc)
+    { // case 1: 양쪽 다 할당됨
         // 앞뒤 블록이 모두 사용 중이면 병합하지 않고 그대로 반환
         return bp;
     }
-    else if (prev_alloc && !next_alloc) {   // case 2: 다음 블록만 free
-        size += GET_SIZE(HDRP(NEXT_BLKP(bp)));  // 다음 블록 사이즈를 가져와서 현재 블록 크기에 더함
+    else if (prev_alloc && !next_alloc)
+    {                                          // case 2: 다음 블록만 free
+        size += GET_SIZE(HDRP(NEXT_BLKP(bp))); // 다음 블록 사이즈를 가져와서 현재 블록 크기에 더함
         PUT(HDRP(bp), PACK(size, 0));
         PUT(FTRP(bp), PACK(size, 0));
     }
-    else if (!prev_alloc && next_alloc) {    // case 3: 이전 블록만 free
-        size += GET_SIZE(HDRP(PREV_BLKP(bp))); // 이전 free 블록의 크기를 현재 블록 크기에 더함
-        PUT(FTRP(bp), PACK(size, 0));          // 병합된 큰 free 블록의 footer를 현재 블록 끝에 기록
+    else if (!prev_alloc && next_alloc)
+    {                                            // case 3: 이전 블록만 free
+        size += GET_SIZE(HDRP(PREV_BLKP(bp)));   // 이전 free 블록의 크기를 현재 블록 크기에 더함
+        PUT(FTRP(bp), PACK(size, 0));            // 병합된 큰 free 블록의 footer를 현재 블록 끝에 기록
         PUT(HDRP(PREV_BLKP(bp)), PACK(size, 0)); // 병합된 큰 free 블록의 header를 이전 블록 시작에 기록
         bp = PREV_BLKP(bp);                      // 병합 후 시작점이 이전 블록으로 바뀌므로 bp 이동
     }
-    else {  // case 4: 이전, 다음 블록 모두 free
+    else
+    { // case 4: 이전, 다음 블록 모두 free
         // 이전, 현재, 다음 free block의 크기를 모두 합침
         size += GET_SIZE(HDRP(PREV_BLKP(bp))) + GET_SIZE(HDRP(NEXT_BLKP(bp)));
         PUT(HDRP(PREV_BLKP(bp)), PACK(size, 0)); // 병합된 큰 free block의 header를 이전 블록 시작 위치에 기록
         PUT(FTRP(NEXT_BLKP(bp)), PACK(size, 0)); // 병합된 큰 free block의 footer를 다음 블록 끝 위치에 기록
-        bp = PREV_BLKP(bp); // 시작점이 이전블록으로 바뀌므로 bp 이동
-
+        bp = PREV_BLKP(bp);                      // 시작점이 이전블록으로 바뀌므로 bp 이동
     }
     return bp;
-
 }
 
 /*
@@ -196,4 +216,22 @@ void *mm_realloc(void *ptr, size_t size)
     memcpy(newptr, oldptr, copySize);
     mm_free(oldptr);
     return newptr;
+}
+
+/*
+* first_fit
+* 힙 앞에서부터 순회하다가 free 블록이면서 asize 이상인 첫 블록을 찾으면 반환
+* asize = 요청크기(size)에서 헤더와 푸터까지 정렬요구사항을 반영한 실제 블록 크기
+*/
+static void *first_fit(size_t asize){
+    void *bp;
+
+    // 힙을 앞에서부터 epilogue 전까지 한 블록씩 순회
+    // 에필로그 헤더는 0이여서 거기서 멈춤
+    for (bp=heap_listp; GET_SIZE(HDRP(bp))>0; bp=NEXT_BLKP(bp)) {
+        if (!GET_ALLOC(HDRP(bp)) && (asize <= GET_SIZE(HDRP(bp)))) {    // 현재블록이 free상태이면서 요청크기 이상이면 사용 가능
+            return bp;
+        }
+    }
+    return NULL;    // 맞는 블록이 없으면 NULL
 }
