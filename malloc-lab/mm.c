@@ -61,6 +61,10 @@ team_t team = {
 #define NEXT_BLKP(bp) ((char *)(bp) + GET_SIZE(((char *)(bp) - WSIZE))) // 다음 블록의 시작 페이로드 찾기
 #define PREV_BLKP(bp) ((char *)(bp) - GET_SIZE(((char *)(bp) - DSIZE))) // 이전 블록의 시작 페이로드 찾기
 
+static void *extend_heap(size_t words);
+static void *coalesce(void *bp);
+static void *first_fit(size_t asize);
+static void place(void *bp, size_t asize);
 static char *heap_listp;
 
 /*
@@ -140,6 +144,31 @@ void *mm_malloc(size_t size)
     if ((bp = extend_heap(extendsize / WSIZE)) == NULL) // 힙 확장 시도
         return NULL;    // 실패하면 null
 
+    place(bp, asize);   // 새로 얻은 프리블록에 요청 크기만큼 배치
+    return bp;  // 할당된 블록의 페이로드 주소 반환
+
+}
+
+/*
+* place
+* - 찾은 free block에 요청 크기만큼 배치하고, 남는 공간이 크면 분할
+* 예 ) csize = 32인데 asize = 16인 경우
+*/
+static void place(void *bp, size_t asize) {
+    size_t csize = GET_SIZE(HDRP(bp));  // 현재 가용블록의 전체 크기 확인
+
+    if ((csize - asize) >= (2 * DSIZE)) {// 남는 공간이 최소 블록 크기 이상이면 분할 가능
+        PUT(HDRP(bp), PACK(asize, 1));  // 블록의 크기와 할당여부 표시, 1: allocated
+        PUT(FTRP(bp), PACK(asize, 1));
+
+        bp = NEXT_BLKP(bp); // 다음 블록(남는 부분)으로 이동
+        PUT(HDRP(bp), PACK(csize - asize, 0)); // 남은 부분을 free block header로 기록
+        PUT(FTRP(bp), PACK(csize - asize, 0)); // 남은 부분을 free block footer로 기록
+    }
+    else {  // 남는 공간이 너무 작으면 분할하지 않고 블록 전체를 할당
+        PUT(HDRP(bp), PACK(csize, 1)); 
+        PUT(FTRP(bp), PACK(csize, 1));
+    }
 }
 
 /*
@@ -203,6 +232,16 @@ static void *coalesce(void *bp)
  */
 void *mm_realloc(void *ptr, size_t size)
 {
+
+    if (ptr == NULL)
+        return mm_malloc(size);
+    if (size == 0)
+    {
+        mm_free(ptr);
+        return NULL;
+    }
+
+    
     void *oldptr = ptr;
     void *newptr;
     size_t copySize;
@@ -210,7 +249,7 @@ void *mm_realloc(void *ptr, size_t size)
     newptr = mm_malloc(size);
     if (newptr == NULL)
         return NULL;
-    copySize = *(size_t *)((char *)oldptr - SIZE_T_SIZE);
+    copySize = GET_SIZE(HDRP(oldptr)) - DSIZE;
     if (size < copySize)
         copySize = size;
     memcpy(newptr, oldptr, copySize);
