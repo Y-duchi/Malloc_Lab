@@ -36,7 +36,8 @@ team_t team = {
     /* 두 번째 팀원의 이름 전체 (없으면 빈 문자열) */
     "",
     /* 두 번째 팀원의 이메일 주소 (없으면 빈 문자열) */
-    ""};
+    ""
+};
 
 /* word(4바이트) 또는 double word(8바이트) 정렬 */
 #define ALIGNMENT 8
@@ -136,7 +137,43 @@ void mm_free(void *ptr)
 {
 }
 
+/*
+* coalesce
+* 서로 붙어있는 free 블록 합치기
+* case 1: 양옆이 둘 다 사용 중이면 합칠 수 없음
+* case 2: 오른쪽 free면 현재+다음 합침
+* case 3: 왼쪽 free면 이전+현재 합침
+* case 4: 양쪽 다 free면 셋 다 합침
+*/
 static void *coalesce(void *bp) {
+    size_t prev_alloc = GET_ALLOC(FTRP(PREV_BLKP(bp))); // 이전 블록을 찾아 그 블록의 footer에서 alloc bit 확인
+    size_t next_alloc = GET_ALLOC(HDRP(NEXT_BLKP(bp))); // 다음 블록을 찾아 그 블록의 header에서 alloc bit 확인
+    size_t size = GET_SIZE(HDRP(bp));                   // 현재 블록 header에서 블록 크기 확인
+
+    if (prev_alloc && next_alloc) { // case 1: 양쪽 다 할당됨
+        // 앞뒤 블록이 모두 사용 중이면 병합하지 않고 그대로 반환
+        return bp;
+    }
+    else if (prev_alloc && !next_alloc) {   // case 2: 다음 블록만 free
+        size += GET_SIZE(HDRP(NEXT_BLKP(bp)));  // 다음 블록 사이즈를 가져와서 현재 블록 크기에 더함
+        PUT(HDRP(bp), PACK(size, 0));
+        PUT(FTRP(bp), PACK(size, 0));
+    }
+    else if (!prev_alloc && next_alloc) {    // case 3: 이전 블록만 free
+        size += GET_SIZE(HDRP(PREV_BLKP(bp))); // 이전 free 블록의 크기를 현재 블록 크기에 더함
+        PUT(FTRP(bp), PACK(size, 0));          // 병합된 큰 free 블록의 footer를 현재 블록 끝에 기록
+        PUT(HDRP(PREV_BLKP(bp)), PACK(size, 0)); // 병합된 큰 free 블록의 header를 이전 블록 시작에 기록
+        bp = PREV_BLKP(bp);                      // 병합 후 시작점이 이전 블록으로 바뀌므로 bp 이동
+    }
+    else {  // case 4: 이전, 다음 블록 모두 free
+        // 이전, 현재, 다음 free block의 크기를 모두 합침
+        size += GET_SIZE(HDRP(PREV_BLKP(bp))) + GET_SIZE(HDRP(NEXT_BLKP(bp)));
+        PUT(HDRP(PREV_BLKP(bp)), PACK(size, 0)); // 병합된 큰 free block의 header를 이전 블록 시작 위치에 기록
+        PUT(FTRP(NEXT_BLKP(bp)), PACK(size, 0)); // 병합된 큰 free block의 footer를 다음 블록 끝 위치에 기록
+        bp = PREV_BLKP(bp); // 시작점이 이전블록으로 바뀌므로 bp 이동
+
+    }
+    return bp;
 
 }
 
