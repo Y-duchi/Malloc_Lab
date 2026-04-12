@@ -137,8 +137,8 @@ void *mm_malloc(size_t size)
 
     // 맞는 블록이 없으면 힙을 확장하고 실패하면 null 반환
     extendsize = MAX(asize, CHUNKSIZE); // 요청 크기와 기본 확장 크기 중 더 큰 값만큼 힙을 늘릴 준비
-    if ((bp = extend_heap(extendsize / WSIZE)) == NULL)
-        return NULL;
+    if ((bp = extend_heap(extendsize / WSIZE)) == NULL) // 힙 확장 시도
+        return NULL;    // 실패하면 null
 
 }
 
