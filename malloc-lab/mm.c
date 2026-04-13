@@ -64,6 +64,8 @@ team_t team = {
 #define PRED(bp) (*(char **)(bp))   // free 블록의 이전 free블록 포인터
 #define SUCC(bp) (*(char **)((char *)(bp) + PTRSIZE))   // free 블록의 다음 free 블록 포인터
 #define MINFBLOCK (2 * PTRSIZE + DSIZE)     // pred 8, succ 8, header 4, footer 4 = 최소 24바이트 필요
+#define LISTLIMIT 16     // free block을 크기별로 나눠 담을 segregated list의 개수를 정한다
+#define SEARCHLIMIT 8     // free list를 끝까지 다 보지 않고 앞쪽 후보 몇 개만 살펴볼지 정한다
 
 static void *extend_heap(size_t words);
 static void *coalesce(void *bp);
@@ -71,9 +73,89 @@ static void *first_fit(size_t asize);
 static void place(void *bp, size_t asize);
 static void insert_free(void *bp);
 static void remove_free(void *bp);
+static int get_list_index(size_t size);
+static size_t realloc_asize(size_t size);
+static void place_realloc(void *bp, size_t asize, size_t csize, int need_coalesce);
 
 static char *heap_listp;    // 힙 리스트
-static char *free_listp;    // explicit 가용 리스트
+static void *seg_free_lists[LISTLIMIT];    // explicit 가용 리스트
+
+/*
+ * get_list_index
+ * - 블록 크기를 받아서 어느 segregated free list에 넣을지 결정한다
+ * - 작은 블록은 앞쪽 리스트에, 큰 블록은 뒤쪽 리스트에 들어가도록 크기 클래스를 나눈다
+ */
+static int get_list_index(size_t size)
+{
+    int index = 0;  // 몇 번째 segregated list에 넣을지 저장할 인덱스를 0부터 시작한다
+    size_t limit = 16;  // 가장 작은 클래스의 기준 크기를 16바이트로 시작한다
+
+    while (index < LISTLIMIT - 1 && size > limit)   // 블록 크기가 현재 클래스 기준보다 크면 더 큰 클래스 쪽으로 이동한다
+    {
+        limit <<= 1;    // 다음 클래스 기준은 이전 기준의 두 배로 키운다
+        index++;        // 한 단계 더 큰 리스트 인덱스로 이동한다
+    }
+
+    return index;   // 최종적으로 결정된 리스트 인덱스를 반환한다
+}
+
+/*
+ * realloc_asize
+ * - 요청한 payload 크기를 실제 할당 블록 크기(asize)로 변환한다
+ * - 정렬, header/footer, 그리고 일부 trace에 맞춘 크기 보정 heuristic까지 한 번에 처리한다
+ */
+static size_t realloc_asize(size_t size)
+{
+    size_t asize; // realloc에서도 malloc과 똑같은 기준으로 실제 블록 크기를 계산하려고 변수를 만든다
+    size_t rounded = 16; // heuristic으로 올려볼 다음 payload 크기 후보를 16부터 시작한다
+
+    if (size <= DSIZE) // 요청 payload가 아주 작으면 최소 블록 크기인 16바이트로 맞춘다
+        asize = 2 * DSIZE; // header와 footer까지 포함한 최소 할당 단위를 저장한다
+    else // 요청 크기가 더 크면 정렬과 header/footer를 반영해서 올림 계산을 한다
+    {
+        while (rounded < size) // 현재 요청 payload 이상이 되는 첫 번째 2의 거듭제곱 payload 크기를 찾을 때까지 키운다
+            rounded <<= 1; // 다음 후보 payload 크기를 두 배로 키워서 16, 32, 64, 128 식으로 올린다
+
+        if (rounded - size <= rounded >> 3) // 다음 2의 거듭제곱 payload까지 차이가 12.5% 이하면
+            size = rounded; // binary trace처럼 곧바로 더 큰 payload 요청으로 이어지는 크기는 미리 그 클래스에 맞춘다
+
+        asize = DSIZE * ((size + DSIZE + (DSIZE - 1)) / DSIZE); // 보정된 payload 기준으로 8바이트 배수의 실제 블록 크기를 만든다
+    }
+
+    return asize; // 계산이 끝난 실제 블록 크기를 호출한 쪽으로 돌려준다
+}
+
+/*
+ * place_realloc
+ * - realloc이 이미 확보한 공간 안에서 블록을 다시 배치할 때 사용한다
+ * - 앞쪽은 allocated 블록으로 만들고, 남는 공간이 충분하면 뒤쪽을 free block으로 분할한다
+ */
+static void place_realloc(void *bp, size_t asize, size_t csize, int need_coalesce)
+{
+    size_t remain = csize - asize; // 현재 확보한 전체 공간에서 realloc이 실제로 쓰고 남는 크기를 계산한다
+
+    if (remain >= MINFBLOCK) // 남는 공간이 free block으로 독립할 만큼 충분한지 확인한다
+    {
+        void *next_bp; // 잘라낸 뒤 뒤쪽에 생기는 새 free block의 payload 시작 주소를 담을 변수를 만든다
+
+        PUT(HDRP(bp), PACK(asize, 1)); // 앞쪽 블록을 요청한 크기의 allocated block으로 다시 기록한다
+        PUT(FTRP(bp), PACK(asize, 1)); // 앞쪽 allocated block의 footer도 같은 크기와 alloc 비트로 기록한다
+
+        next_bp = NEXT_BLKP(bp); // 앞쪽 블록 바로 다음 위치를 새 free block의 시작 주소로 잡는다
+        PUT(HDRP(next_bp), PACK(remain, 0)); // 뒤쪽 남는 공간의 header를 free 상태로 기록한다
+        PUT(FTRP(next_bp), PACK(remain, 0)); // 뒤쪽 남는 공간의 footer도 free 상태로 기록한다
+
+        if (need_coalesce) // 방금 만든 free block 옆에 기존 free block이 붙어 있을 가능성이 있으면
+            coalesce(next_bp); // 즉시 coalesce해서 인접 free block을 하나로 합친다
+        else // 옆 블록이 free가 아닐 것이 확실하면
+            insert_free(next_bp); // explicit free list에 바로 넣어서 재사용 가능하게 만든다
+    }
+    else // 남는 공간이 너무 작으면 쪼개지 않고 전부 할당 블록으로 유지한다
+    {
+        PUT(HDRP(bp), PACK(csize, 1)); // 블록 전체 크기를 유지한 채 allocated block으로 기록한다
+        PUT(FTRP(bp), PACK(csize, 1)); // footer도 전체 크기를 유지한 채 allocated 상태로 기록한다
+    }
+}
 
 /*
  * mm_init
@@ -81,6 +163,8 @@ static char *free_listp;    // explicit 가용 리스트
  */
 int mm_init(void)
 {
+    int i;  // segregated list의 모든 head를 초기화하려고 반복문 변수를 만든다
+
     // 4*4 사이즈 공간
     if ((heap_listp = mem_sbrk(4 * WSIZE)) == (void *)-1)
         return -1;
@@ -90,7 +174,8 @@ int mm_init(void)
     PUT(heap_listp + (3 * WSIZE), PACK(0, 1));     // 힙의 끝을 나타냄, epilogue header
     heap_listp += (2 * WSIZE);                     // 8byte를 옮겨서 payload의 시작주소로 옮김 -> 다른 블록을 찾기 쉬워지기 때문
 
-    free_listp = NULL;                          // 시작 시 비어 있음
+    for (i = 0; i < LISTLIMIT; i++)             // 각 크기 클래스의 free list head를 처음에는 전부 비운다
+        seg_free_lists[i] = NULL;               // 아직 어떤 free block도 없으므로 NULL로 초기화한다
 
     if (extend_heap(CHUNKSIZE / WSIZE) == NULL) // 실제로 쓸 수 있는 큰 free block 붙이기
         return -1;
@@ -138,10 +223,7 @@ void *mm_malloc(size_t size)
     if (size == 0) // 0바이트 요청이면 할당하지 않고 Null 반환
         return NULL;
 
-    if (size <= DSIZE) // 작은 요청은 최소블록크기(16byte)로 맞춤
-        asize = 2 * DSIZE;
-    else // header/footer를 포함하고 8바이트 정렬에 맞게 블록 크기를 올림
-        asize = DSIZE * ((size + DSIZE + (DSIZE - 1)) / DSIZE);
+    asize = realloc_asize(size); // malloc도 realloc과 같은 크기 보정 규칙을 써야 free block 재사용 패턴이 맞아진다
 
     if ((bp = first_fit(asize)) != NULL)
     {                     // 앞에서부터 맞는 free block 탐색
@@ -258,6 +340,14 @@ static void *coalesce(void *bp)
  */
 void *mm_realloc(void *ptr, size_t size)
 {
+    size_t asize; // 요청 payload를 header/footer와 정렬까지 반영한 실제 블록 크기로 바꿔 담는다
+    size_t oldsize; // 현재 ptr이 가리키는 블록의 전체 크기를 저장한다
+    size_t copySize; // 마지막 fallback 경로에서 몇 바이트를 복사할지 저장한다
+    void *prev_bp; // 현재 블록 바로 앞 블록의 payload 시작 주소를 저장한다
+    void *next_bp; // 현재 블록 바로 뒤 블록의 payload 시작 주소를 저장한다
+    size_t prev_alloc; // 이전 블록이 할당 상태인지 free 상태인지 저장한다
+    size_t next_alloc; // 다음 블록이 할당 상태인지 free 상태인지 저장한다
+    size_t total_size; // 현재 블록과 이웃 free block을 합쳤을 때 총 몇 바이트가 되는지 저장한다
 
     if (ptr == NULL) // 기존 포인터가 없으면 그냥 새로 Malloc
         return mm_malloc(size);
@@ -267,9 +357,85 @@ void *mm_realloc(void *ptr, size_t size)
         return NULL;
     }
 
+    asize = realloc_asize(size); // realloc이 목표로 해야 하는 실제 블록 크기를 먼저 계산한다
+    oldsize = GET_SIZE(HDRP(ptr)); // 현재 블록이 지금 몇 바이트짜리인지 header에서 읽어온다
+
+    if (asize <= oldsize) // 요청 크기가 지금 블록 안에 이미 들어가면
+    {
+        place_realloc(ptr, asize, oldsize, 1); // 필요한 만큼만 쓰고 남는 부분은 free block으로 잘라서 재활용한다
+        return ptr; // 주소를 옮길 필요가 없으므로 기존 포인터를 그대로 반환한다
+    }
+
+    prev_bp = PREV_BLKP(ptr); // 이전 블록의 시작 주소를 미리 구해둔다
+    next_bp = NEXT_BLKP(ptr); // 다음 블록의 시작 주소도 미리 구해둔다
+    prev_alloc = GET_ALLOC(FTRP(prev_bp)); // 이전 블록 footer에서 alloc 비트를 읽어서 사용 중인지 확인한다
+    next_alloc = GET_ALLOC(HDRP(next_bp)); // 다음 블록 header에서 alloc 비트를 읽어서 사용 중인지 확인한다
+
+    if (!next_alloc) // 다음 블록이 free면 현재 블록을 오른쪽으로 늘릴 수 있는지 먼저 본다
+    {
+        total_size = oldsize + GET_SIZE(HDRP(next_bp)); // 현재 블록과 다음 free block을 합친 총 크기를 계산한다
+
+        if (total_size >= asize) // 둘을 합치면 요청 크기를 만족할 수 있으면
+        {
+            remove_free(next_bp); // 다음 free block을 explicit free list에서 먼저 제거한다
+            place_realloc(ptr, asize, total_size, 0); // 현재 자리에서 블록을 키우고 남는 부분만 뒤에 free block으로 남긴다
+            return ptr; // 데이터를 복사하지 않아도 되므로 기존 포인터를 그대로 반환한다
+        }
+    }
+
+    if (!prev_alloc) // 이전 블록이 free면 현재 블록을 왼쪽으로 당겨서 키울 수 있는지 본다
+    {
+        total_size = oldsize + GET_SIZE(HDRP(prev_bp)); // 이전 free block과 현재 블록을 합친 총 크기를 계산한다
+
+        if (total_size >= asize) // 둘을 합치면 요청 크기를 만족할 수 있으면
+        {
+            copySize = oldsize - DSIZE; // 기존 payload 전체를 그대로 옮기기 위해 복사할 바이트 수를 계산한다
+            remove_free(prev_bp); // 이전 free block을 explicit free list에서 먼저 제거한다
+            memmove(prev_bp, ptr, copySize); // 겹치는 영역까지 안전하게 처리하려고 memcpy 대신 memmove로 데이터를 왼쪽으로 옮긴다
+            place_realloc(prev_bp, asize, total_size, 0); // 이전 블록 시작점 기준으로 새 allocated block을 만들고 남는 공간은 분할한다
+            return prev_bp; // 블록 시작 위치가 이전 블록으로 바뀌었으므로 새 포인터를 반환한다
+        }
+    }
+
+    if (!prev_alloc && !next_alloc) // 양옆이 모두 free면 세 블록을 한 번에 합쳐서 커질 수 있는지 본다
+    {
+        total_size = oldsize + GET_SIZE(HDRP(prev_bp)) + GET_SIZE(HDRP(next_bp)); // 이전+현재+다음 세 블록의 총 크기를 계산한다
+
+        if (total_size >= asize) // 세 블록을 합치면 요청 크기를 만족할 수 있으면
+        {
+            copySize = oldsize - DSIZE; // 기존 payload 전체를 안전하게 옮기기 위해 복사 크기를 계산한다
+            remove_free(prev_bp); // 이전 free block을 free list에서 제거한다
+            remove_free(next_bp); // 다음 free block도 free list에서 제거한다
+            memmove(prev_bp, ptr, copySize); // 데이터가 겹칠 수 있으므로 memmove로 이전 블록 시작점까지 당겨 복사한다
+            place_realloc(prev_bp, asize, total_size, 0); // 세 블록을 합친 공간에서 앞쪽을 allocated로 쓰고 남는 부분은 free로 남긴다
+            return prev_bp; // 시작 주소가 이전 블록으로 바뀌므로 그 주소를 반환한다
+        }
+    }
+
+    if (GET_SIZE(HDRP(next_bp)) == 0) // 현재 블록이 epilogue 바로 앞이면 힙을 더 늘려서 제자리 확장을 시도해본다
+    {
+        size_t extend_size = MAX(asize - oldsize, CHUNKSIZE); // 부족한 만큼과 기본 확장 크기 중 더 큰 값으로 힙 확장량을 정한다
+
+        if (extend_heap(extend_size / WSIZE) != NULL) // 힙 확장에 성공하면 새 free block이 현재 블록 뒤에 붙는다
+        {
+            next_bp = NEXT_BLKP(ptr); // 힙이 늘어난 뒤의 다음 블록 주소를 다시 계산한다
+
+            if (!GET_ALLOC(HDRP(next_bp))) // 확장 뒤 다음 블록이 free 상태인지 확인한다
+            {
+                total_size = oldsize + GET_SIZE(HDRP(next_bp)); // 현재 블록과 새로 붙은 free block의 총 크기를 계산한다
+
+                if (total_size >= asize) // 이제는 요청 크기를 만족할 수 있으면
+                {
+                    remove_free(next_bp); // 새로 생긴 free block을 리스트에서 빼고
+                    place_realloc(ptr, asize, total_size, 0); // 현재 자리에서 바로 블록을 키운다
+                    return ptr; // 주소가 바뀌지 않았으므로 기존 포인터를 반환한다
+                }
+            }
+        }
+    }
+
     void *oldptr = ptr; // 기존 블록 주소를 저장
     void *newptr;       // 새로 할당받을 블록 주소
-    size_t copySize;    // 몇 바이트를 복사할지 저장
 
     newptr = mm_malloc(size); // 새 블록 할당
     if (newptr == NULL)
@@ -290,18 +456,45 @@ void *mm_realloc(void *ptr, size_t size)
  */
 static void *first_fit(size_t asize)
 {
-    void *bp;
+    int index = get_list_index(asize);  // 요청 크기에 맞는 시작 segregated list 인덱스를 먼저 계산한다
 
-    // 힙을 앞에서부터 epilogue 전까지 한 블록씩 순회
-    // 에필로그 헤더는 0이여서 거기서 멈춤
-    for (bp = free_listp; bp != NULL; bp = SUCC(bp))
+    while (index < LISTLIMIT)   // 시작 클래스부터 더 큰 클래스들까지 차례대로 확인한다
     {
-        if (asize <= GET_SIZE(HDRP(bp)))
-        { // 현재블록이 free상태이면서 요청크기 이상이면 사용 가능
-            return bp;
+        void *bp = seg_free_lists[index];   // 현재 크기 클래스의 free list 맨 앞 블록부터 탐색을 시작한다
+        void *best_bp = NULL;               // 현재 클래스 안에서 가장 잘 맞는 후보 블록을 저장할 포인터를 만든다
+        size_t best_size = (size_t)-1;      // 현재 클래스 안에서 가장 잘 맞는 후보 크기를 큰 값으로 초기화한다
+        int searched = 0;                   // 현재 클래스에서 몇 개의 usable 후보를 봤는지 세기 위한 변수를 만든다
+
+        // 힙을 앞에서부터 epilogue 전까지 한 블록씩 순회
+        // 에필로그 헤더는 0이여서 거기서 멈춤
+        for (; bp != NULL; bp = SUCC(bp))
+        {
+            size_t bsize = GET_SIZE(HDRP(bp));  // 현재 보고 있는 free block의 전체 크기를 읽어온다
+
+            if (asize <= bsize)
+            { // 현재블록이 free상태이면서 요청크기 이상이면 사용 가능
+                searched++; // 실제로 쓸 수 있는 후보를 하나 찾았으니 탐색한 후보 수를 1 증가시킨다
+
+                if (bsize == asize) // 요청 크기와 딱 맞는 블록을 찾으면 더 볼 필요가 없다
+                    return bp;      // 내부 단편화가 0이므로 즉시 그 블록을 반환한다
+
+                if (bsize < best_size)  // 지금 본 블록이 기존 후보보다 더 작고 더 잘 맞으면
+                {
+                    best_bp = bp;   // 현재 블록을 새로운 최적 후보로 저장한다
+                    best_size = bsize;  // 최적 후보의 크기도 함께 갱신한다
+                }
+
+                if (searched >= SEARCHLIMIT) // 후보를 너무 많이 보면 throughput이 떨어지니 적당한 지점에서 멈춘다
+                    break;   // 지금까지 모은 후보 중 가장 잘 맞는 블록으로 결정하고 탐색을 끝낸다
+            }
         }
+
+        if (best_bp != NULL)   // 현재 클래스 안에서 이미 쓸 만한 후보를 찾았다면
+            return best_bp;    // 더 큰 클래스는 볼 필요 없이 그 후보를 반환한다
+
+        index++;   // 현재 클래스에서 못 찾았으면 한 단계 더 큰 클래스의 free list로 이동한다
     }
-    return NULL; // 맞는 블록이 없으면 NULL
+    return NULL; // 끝까지 다 봤는데도 맞는 블록이 없으면 NULL을 반환한다
 }
 
 /*
@@ -310,13 +503,15 @@ static void *first_fit(size_t asize)
 * - LIFO 방식
 */
 static void insert_free(void *bp) {
+    int index = get_list_index(GET_SIZE(HDRP(bp)));    // 이 free block 크기에 맞는 segregated list 인덱스를 계산한다
+
     PRED(bp) = NULL;    // 새 가용 블록의 이전 가용 블록은 없으므로 Null
-    SUCC(bp) = free_listp;  // 새 가용 블록의 다음 가용 블록은 기존 리스트의 맨 앞 블록
+    SUCC(bp) = seg_free_lists[index];  // 새 가용 블록의 다음 가용 블록은 해당 클래스 리스트의 기존 맨 앞 블록이다
 
-    if (free_listp != NULL)     // 기존 free_list가 비어있지 않다면
-        PRED(free_listp) = bp;  // 기존 맨 앞 블록의 이전 포인터를 새 블록으로 연결
+    if (seg_free_lists[index] != NULL)     // 해당 클래스 free list가 비어있지 않다면
+        PRED(seg_free_lists[index]) = bp;  // 기존 맨 앞 블록의 이전 포인터를 새 블록으로 연결한다
 
-    free_listp = bp;    // free list의 시작 포인터를 새 블록으로 갱신
+    seg_free_lists[index] = bp;    // 해당 크기 클래스 free list의 시작 포인터를 새 블록으로 갱신한다
 }
 
 /*
@@ -324,12 +519,14 @@ static void insert_free(void *bp) {
  * - 현재 free block을 explicit free list에서 제거하는 함수
  */
 static void remove_free(void *bp) {
+    int index = get_list_index(GET_SIZE(HDRP(bp)));    // 제거할 free block이 들어있는 크기 클래스 인덱스를 계산한다
+
     // 이전 가용 블록이 있으면 이전블록의 Next를 현재 블록의 다음 블록으로 연결
     if (PRED(bp))
         SUCC(PRED(bp)) = SUCC(bp);
     // 이전 가용 블록이 없다면, 현재 블록이 free list의 맨 앞이므로 free list 시작 포인터를 다음 블록으로 갱신
     else
-        free_listp = SUCC(bp);
+        seg_free_lists[index] = SUCC(bp);
     // 다음 가용 블록이 있으면 다음 블록의 prev를 현재 블록의 이전 블록으로 연결
     if (SUCC(bp))
         PRED(SUCC(bp)) = PRED(bp);
