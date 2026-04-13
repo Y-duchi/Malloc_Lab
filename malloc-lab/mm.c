@@ -64,9 +64,10 @@ team_t team = {
 
 static void *extend_heap(size_t words);
 static void *coalesce(void *bp);
-static void *first_fit(size_t asize);
+static void *next_fit(size_t asize);
 static void place(void *bp, size_t asize);
 static char *heap_listp;
+static char *rover; // next fit 검색을 시작할 위치를 기억하는 포인터
 
 /*
  * mm_init
@@ -85,6 +86,7 @@ int mm_init(void)
 
     if (extend_heap(CHUNKSIZE / WSIZE) == NULL) // 실제로 쓸 수 있는 큰 free block 붙이기
         return -1;
+    rover = heap_listp; // next fit 시작 위치 초기화
     return 0;
 }
 
@@ -136,11 +138,12 @@ void *mm_malloc(size_t size)
     asize = ALIGN(size + WSIZE);    // payload + header 4바이트
     if (asize < DSIZE)
         asize = DSIZE;
-    
-    if ((bp = first_fit(asize)) != NULL) {      // 앞에서부터 맞는 free block 탐색
+
+    if ((bp = next_fit(asize)) != NULL)
+    {                       // 앞에서부터 맞는 free block 탐색
         place(bp, asize);   // 그 블록 안에 실제로 할당 배치
         return bp;  // 할당된 블록의 페이로드 주소 반환
-    } 
+    }
 
     // 맞는 블록이 없으면 힙을 확장하고 실패하면 null 반환
     extendsize = MAX(asize, CHUNKSIZE); // 요청 크기와 기본 확장 크기 중 더 큰 값만큼 힙을 늘릴 준비
@@ -246,6 +249,10 @@ static void *coalesce(void *bp)
         PACK(GET_SIZE(HDRP(NEXT_BLKP(bp))),
              GET_ALLOC(HDRP(NEXT_BLKP(bp))),
              0));
+
+    // rover 가 병합된 블록 내부를 가리키면 병합된 블록 시작으로 보정
+    if ((rover > (char *)(bp)) && (rover < NEXT_BLKP(bp)))
+        rover = bp;
     return bp;
 }
 
@@ -282,20 +289,25 @@ void *mm_realloc(void *ptr, size_t size)
 }
 
 /*
-* first_fit
-* 힙 앞에서부터 순회하다가 free 블록이면서 asize 이상인 첫 블록을 찾으면 반환
-* asize = 요청크기(size)에서 헤더와 푸터까지 정렬요구사항을 반영한 실제 블록 크기
+* Next fit
+* - 이전 검색 위치부터 시작해 맞는 가용블록을 찾고, 끝까지 없으면 처음부터 다시 탐색
 */
-static void *first_fit(size_t asize){
-    void *bp;
+static void *next_fit(size_t asize){
 
-    // 힙을 앞에서부터 epilogue 전까지 한 블록씩 순회
-    // 에필로그 헤더는 0이여서 거기서 멈춤
-    for (bp=heap_listp; GET_SIZE(HDRP(bp))>0; bp=NEXT_BLKP(bp)) {
-        if (!GET_ALLOC(HDRP(bp)) && (asize <= GET_SIZE(HDRP(bp)))) {    // 현재블록이 free상태이면서 요청크기 이상이면 사용 가능
-            return bp;
+    char *oldrover = rover;
+    // rover부터 heap 끝(epilogue 전)까지 탐색
+    for (; GET_SIZE(HDRP(rover)) > 0; rover = NEXT_BLKP(rover)) {
+        if (!GET_ALLOC(HDRP(rover)) && (asize <= GET_SIZE(HDRP(rover)))) {
+            return rover;
         }
     }
-    return NULL;    // 맞는 블록이 없으면 NULL
+
+    // 처음부터 oldrover 전까지 다시 탐색
+    for (rover = heap_listp; rover < oldrover; rover = NEXT_BLKP(rover)) {
+        if (!GET_ALLOC(HDRP(rover)) && (asize <= GET_SIZE(HDRP(rover)))) {
+            return rover;
+        }
+    }
+    return NULL;
 }
 
