@@ -64,6 +64,7 @@ team_t team = {
 static void *extend_heap(size_t words);
 static void *coalesce(void *bp);
 static void *first_fit(size_t asize);
+static void *best_fit(size_t asize);
 static void place(void *bp, size_t asize);
 static char *heap_listp;
 
@@ -117,8 +118,7 @@ static void *extend_heap(size_t words)
 
 /*
  * mm_malloc
- * - brk 포인터를 증가시키는 방식으로 블록을 할당한다.
- *   항상 alignment 배수 크기의 블록을 할당해야 한다.
+ * - 요청한 크기의 블록을 할당하고, 필요하면 힙을 확장한다
  */
 void *mm_malloc(size_t size)
 {
@@ -134,7 +134,7 @@ void *mm_malloc(size_t size)
     else                // header/footer를 포함하고 8바이트 정렬에 맞게 블록 크기를 올림
         asize = DSIZE * ((size + DSIZE + (DSIZE-1)) / DSIZE);
     
-    if ((bp = first_fit(asize)) != NULL) {      // 앞에서부터 맞는 free block 탐색
+    if ((bp = best_fit(asize)) != NULL) {      // 앞에서부터 맞는 free block 탐색
         place(bp, asize);   // 그 블록 안에 실제로 할당 배치
         return bp;  // 할당된 블록의 페이로드 주소 반환
     } 
@@ -228,33 +228,34 @@ static void *coalesce(void *bp)
 
 /*
  * mm_realloc
- * - mm_malloc과 mm_free를 이용하는 단순한 방식으로 구현되어 있다.
+ * - 기존 ptr을 새 크기 사이즈에 맞게 다시 할당하는 함수
  */
 void *mm_realloc(void *ptr, size_t size)
 {
 
-    if (ptr == NULL)
+    if (ptr == NULL)    // 기존 포인터가 없으면 그냥 새로 Malloc
         return mm_malloc(size);
-    if (size == 0)
+    if (size == 0)      // 새 크기가 0이면 기존 블록을 해제하고 null반환
     {
         mm_free(ptr);
         return NULL;
     }
 
     
-    void *oldptr = ptr;
-    void *newptr;
-    size_t copySize;
+    void *oldptr = ptr;    // 기존 블록 주소를 저장
+    void *newptr;   // 새로 할당받을 블록 주소
+    size_t copySize;    // 몇 바이트를 복사할지 저장
 
-    newptr = mm_malloc(size);
+    newptr = mm_malloc(size);   // 새 블록 할당
     if (newptr == NULL)
         return NULL;
-    copySize = GET_SIZE(HDRP(oldptr)) - DSIZE;
-    if (size < copySize)
+
+    copySize = GET_SIZE(HDRP(oldptr)) - DSIZE;  // 기존블록의 payload 크기 
+    if (size < copySize)    // 더 작은 쪽만 복사
         copySize = size;
-    memcpy(newptr, oldptr, copySize);
-    mm_free(oldptr);
-    return newptr;
+    memcpy(newptr, oldptr, copySize);   // 기존 블록 데이터를 새 블록으로 copysize 바이트만큼 복사
+    mm_free(oldptr);    // 기존 블록 해제
+    return newptr;  //새 블록 주소 반환
 }
 
 /*
@@ -273,4 +274,27 @@ static void *first_fit(size_t asize){
         }
     }
     return NULL;    // 맞는 블록이 없으면 NULL
+}
+
+/*
+ * best_fit
+ * - 끝까지 다 보면서 가장 작은 적합한 블록을 찾음
+ * 예상 출력 : first_fit보다 속도는 느림, 메모리는 좋게 나와야함 
+ */
+static void *best_fit(size_t asize) {
+    void *bp;   // 현재 검사 중인 블록
+    void *best_bp = NULL;   // 지금까지 찾은 최적 블록
+    size_t best_size = 0;   // 지금까지 찾은 최적 블록의 크기
+
+    for (bp=heap_listp; GET_SIZE(HDRP(bp)) > 0; bp=NEXT_BLKP(bp)) {
+        size_t size = GET_SIZE(HDRP(bp));   // 현재 블록 크기
+
+        if (!GET_ALLOC(HDRP(bp)) && asize <= size) {
+            if (best_bp == NULL || size < best_size) {  // 더 작은 적합 블록이면 갱신
+                best_bp = bp;
+                best_size = size;
+            }
+        }
+    }
+    return best_bp;
 }
